@@ -159,6 +159,12 @@ def ingest_lichess(summary: dict, run_dt: datetime) -> None:
     games = summary["lichess_games"] = {"files": 0, "records": 0, "failed": [], "empty": [], "gaps": []}
     stamp = utc_stamp(run_dt)
 
+    # The public tournament endpoints accept any token, so check the credential where it is enforced.
+    # A 401/403 raises AuthError (exit code 2); a network failure counts as a failed ingest.
+    if request_with_retry("https://lichess.org/api/account", headers=HEADERS) is None:
+        games["failed"].append("credential check (/api/account)")
+        return
+    
     res = request_with_retry("https://lichess.org/api/tournament", headers=HEADERS)
     if not res:
         games["failed"].append("tournament list")
