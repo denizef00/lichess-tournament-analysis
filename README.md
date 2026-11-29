@@ -115,21 +115,21 @@ python src/monitor.py                     # is it healthy? exits 1 on any ALARM
 │   ├── clean_schema.sql  M3 cleaned layer and mapping tables
 │   └── queries/          analytical queries
 ├── src/
-│   ├── clean_config.py   thresholds and constants for cleaning and validation (M3)
+│   ├── clean_config.py      thresholds and constants for cleaning and validation (M3)
+│   ├── ingest.py            ingestion script (M1)
+│   ├── db.py                connect() and shared helpers
+│   ├── load.py              loader: raw files -> database
+│   ├── checks.py            six checks against a temporary copy
+│   ├── key_tests.py         key assumptions tested on the raw data
+│   ├── clean.py             cleaned layer builder (M3)
+│   ├── validate.py          data-quality expectations (M3)
+│   ├── test_stops.py        makes each check fail once on a temporary copy (M3)
+│   ├── run_pipeline.py      runs all steps as processes; run log, lock, timeouts (M5)
+│   ├── monitor.py           checks from outside the pipeline (M5)
+│   ├── completeness_report.py   tournaments per finish hour (M5)
+│   ├── delay_report.py      delay and source-memory measurements (M5)
 │   ├── run_log_summary.py   run log summary for docs/pipeline.md (M5)
 │   └── drill_old_file.py    drill: re-load an old file on a copy of the database (M5)
-│   ├── ingest.py         ingestion script (M1)
-│   ├── db.py             connect() and shared helpers
-│   ├── load.py           loader: raw files -> database
-│   ├── checks.py         six checks against a temporary copy
-│   ├── key_tests.py      key assumptions tested on the raw data
-│   ├── clean.py          cleaned layer builder (M3)
-│   ├── validate.py       data-quality expectations (M3)
-│   ├── test_stops.py     makes each check fail once on a temporary copy (M3)
-│   ├── run_pipeline.py   runs all steps as processes; run log, lock, timeouts (M5)
-│   ├── monitor.py        checks from outside the pipeline (M5)
-│   ├── completeness_report.py   tournaments per finish hour (M5)
-│   └── delay_report.py   delay and source-memory measurements (M5)
 └── docs/
     ├── sources.md        data source cards
     ├── cleaning_report.md  M3 cleaning and quality report
