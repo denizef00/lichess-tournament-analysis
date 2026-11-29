@@ -13,11 +13,11 @@ update_cadence:   continuously updated; new tournaments finish every hour
 coverage:         recently finished public tournaments only; no historical backfill
 record_meaning:   one JSON object in the "finished" list = one tournament (id, fullName, system, ...)
 join_key:         id  (joins to: games, via the tournament id used in the games endpoint)
-first_retrieved:  <TODO: UTC timestamp from first raw file name in data/raw/tournaments/>
+first_retrieved:  2026-10-08T12:06:52Z
 known_issues:     - Only recently finished tournaments are listed, older ones cannot be fetched
                   - The list is not paginated, so history cannot be extended
                   - Repeated runs return overlapping tournaments (de-duplicate in M3)
-                  - <TODO: add anything you noticed in the raw JSON>
+                  - Response returns at most 20 tournaments under the "finished" key; tournaments without a rating cap omit maxRating, and snapshots captured before completion carry status 10 or 20 with non-final nbPlayers
 ```
 
 ## Source 2: Lichess tournament games
@@ -33,14 +33,14 @@ update_cadence:   Hourly Bullet Arena tournaments run every hour; a tournament's
 coverage:         all games of every tournament selected by the name filter "Hourly Bullet" (at most MAX_TOURNAMENTS per run)
 record_meaning:   one PGN record = one game in one Arena tournament
 join_key:         ECO tag / Opening tag  (joins to: Lichess chess-openings via eco)
-first_retrieved:  <TODO: UTC timestamp from first raw file name in data/raw/games/>
+first_retrieved:  2026-10-09T18:20:06Z
 known_issues:     - Player usernames are present in the raw data and are published in the repository (public Lichess data under CC0);
                     they are removed in M3 and not retained in the project dataset, per our M0 proposal
                   - Some games are abandoned before play began
                   - Some games have missing ECO/opening tags
                   - Bot accounts take part in tournaments
                   - The games endpoint streams all games of a tournament in one response, so no pagination is needed
-                  - <TODO: add real numbers from your run, e.g. games fetched, how many have no ECO>
+                  - As of 2026-11-29 (773 raw files), 211,610 games were loaded (plus 235 quarantined); 2,858 of 211,610 loaded games (1.35%) have no ECO/Opening tag (2,520 unreported in Standard games and 338 in Atomic/Chess960 variants), and 2,526 have no moves played
 ```
 
 ## Source 3: Lichess chess-openings (ECO reference)
@@ -56,7 +56,7 @@ update_cadence:   irregular (repository updates)
 coverage:         ECO volumes A to E, all catalogued opening names
 record_meaning:   one row = one named opening variation (eco, name, pgn move sequence)
 join_key:         eco  (joins to: games ECO tag)
-first_retrieved:  <TODO: UTC timestamp from first raw file name in data/raw/openings/>
+first_retrieved:  2026-10-09T18:20:32Z
 known_issues:     - One ECO code maps to many opening names
                   - Opening names in game records may not match reference names exactly
                   - Five separate files must be combined (done in M3, not at ingestion)
