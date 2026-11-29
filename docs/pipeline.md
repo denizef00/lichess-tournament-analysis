@@ -83,8 +83,8 @@ Machine: Deniz Efe's Windows computer (host `DESKTOP-TI7C0H2`). Interval: every 
 
 ```text
 first run 2026-11-23T15:24:21.446854+00:00
-last run  2026-11-29T11:18:59.255773+00:00
-runs 506, step rows 1950, days covered 7
+last run  2026-11-29T15:33:59.304293+00:00
+runs 523, step rows 2018, days covered 7
 --- per day (UTC): runs, scheduled-pattern runs (about), runs with a failed step
 ('2026-11-23', 9, 8, 0)
 ('2026-11-24', 62, 61, 7)
@@ -92,7 +92,7 @@ runs 506, step rows 1950, days covered 7
 ('2026-11-26', 95, 94, 34)
 ('2026-11-27', 96, 96, 43)
 ('2026-11-28', 102, 96, 13)
-('2026-11-29', 46, 46, 0)
+('2026-11-29', 63, 63, 0)
 --- failures by step and exit code: count, first, last
 ('clean', 1, 2, '2026-11-27T14:18', '2026-11-28T13:53')
 ('clean', 124, 1, '2026-11-28T13:54', '2026-11-28T13:54')
@@ -104,9 +104,9 @@ runs 506, step rows 1950, days covered 7
 ('validate', 124, 73, '2026-11-26T10:48', '2026-11-27T10:03')
 ```
 
-The first run (2026-11-23 15:24 UTC) was started by hand; the first scheduled run was at 16:18 UTC. The third column of the per-day table counts runs that started at a scheduled minute (:03, :18, :33 or :48, with up to a minute of start delay); it is an approximation, because a run started by hand at such a minute is counted too. The counts equal the number of scheduled slots of each day: 8 on 23 November (hourly), 61 on 24 November (60 slots plus the run started by hand at 11:49), 96 on 25, 27 and 28 November, 94 on 26 November (96 minus the two runs missed on purpose, see "Missed runs") and 46 on 29 November up to 11:18 UTC. No other scheduled run was missed; the extra runs on 28 November (102 against 96 slots) are the six we started by hand for the recovery and the drills. Scheduled runs exist on every UTC calendar day from 2026-11-23 to 2026-11-29 (7 calendar days); measured from the first scheduled run (2026-11-23 16:18 UTC) to the last run in this output (2026-11-29 11:18 UTC) it is 5 days and 19 hours.
+The first run (2026-11-23 15:24 UTC) was started by hand; the first scheduled run was at 16:18 UTC. The third column of the per-day table counts runs that started at a scheduled minute (:03, :18, :33 or :48, with up to a minute of start delay); it is an approximation, because a run started by hand at such a minute is counted too. The counts equal the number of scheduled slots of each day: 8 on 23 November (hourly), 61 on 24 November (60 slots plus the run started by hand at 11:49), 96 on 25 and 27 November, 94 on 26 November (96 minus the two runs missed on purpose, see "Missed runs"), 96 on 28 November and 63 on 29 November up to the tag. No other scheduled run was missed; the extra runs on 28 November are the ones we started by hand for the drills. Scheduled runs exist on every UTC calendar day from 2026-11-23 to 2026-11-29 (7 calendar days); counted from the first scheduled run (2026-11-23 16:18 UTC) to the last run before tagging it is 5 days and 23 hours.
 
-The runner stops at the first failed step, so every failed run has exactly one failed step row. Counts as of 2026-11-29 11:18 UTC:
+The runner stops at the first failed step, so every failed run has exactly one failed step row. Counts as of 2026-11-29 15:33 UTC:
 
 | Step, exit code | Runs | Cause |
 |---|---|---|
@@ -147,7 +147,18 @@ Row counts went from 1,640 to 1,653 tournaments and from 105,964 to 106,941 game
 On 2026-11-29 we cloned the repository into a temporary folder, copied the landed raw data into it and ran `python src/run_pipeline.py --skip-ingest --run-time <T>` twice with the same run time, deleting `data/lichess.db` before the second run. Both runs exited with code 0 (`RESULT: SUCCESS`). A comparison of every table of the two databases (`EXCEPT` in both directions) found no difference:
 
 ```text
-<paste the output of compare_dbs.py>
+category_map       rows         0 /         0  only in first 0  only in second 0  OK
+game               rows   219,973 /   219,973  only in first 0  only in second 0  OK
+game_clean         rows   219,973 /   219,973  only in first 0  only in second 0  OK
+opening            rows     3,334 /     3,334  only in first 0  only in second 0  OK
+opening_line       rows     3,868 /     3,868  only in first 0  only in second 0  OK
+player             rows    16,428 /    16,428  only in first 0  only in second 0  OK
+player_alias       rows         0 /         0  only in first 0  only in second 0  OK
+quarantine_game    rows       253 /       253  only in first 0  only in second 0  OK
+tournament         rows     2,979 /     2,979  only in first 0  only in second 0  OK
+tournament_clean   rows     2,979 /     2,979  only in first 0  only in second 0  OK
+ALL TABLES IDENTICAL
+notebooks/m4_eda.ipynb was executed on the fresh build with jupyter nbconvert --execute and exited with code 0.
 ```
 
 `notebooks/m4_eda.ipynb` was executed on the fresh build with `jupyter nbconvert --execute` and exited with code 0.
@@ -222,13 +233,13 @@ Alarms we did not plan:
 - The first version of the completeness check alarmed in 17 consecutive monitor runs (2026-11-24, `logs/monitor.log` lines 136 to 234) because it expected an Hourly Bullet tournament in every hour and Lichess did not run one at 16:00. We changed it to count tournaments of any kind per hour (minimum 8) and to require games for every Hourly Bullet tournament that exists; the alarms stopped.
 
 ### monitor.py on the day we tagged
-Run on 2026-11-29 at 11:22 UTC, after the run of 11:18 UTC had completed all four steps:
+Run on 2026-11-29 at 15:39 UTC, after the run of 15:33 UTC had completed all four steps:
 
 ```text
-PASS  last_success     last complete run 142c64ad finished 0.05h ago (limit 0.5h)
-PASS  gaps             max gap 0.26h (2026-11-28 05:48 -> 06:04, limit 0.4h, 198 runs since 2026-11-27 11:22)
-PASS  completeness     47/47 hours have >= 8 tournaments, every Hourly Bullet tournament has games (2026-11-27T11:00:00Z .. 2026-11-29T09:00:00Z)
-PASS  freshness        newest finished tournament 0.42h old (limit 1.5h), newest game 0.44h old (limit 4.0h)
+PASS  last_success     last complete run 96179d73 finished 0.07h ago (limit 0.5h)
+PASS  gaps             max gap 0.26h (2026-11-28 05:48 -> 06:04, limit 0.4h, 198 runs since 2026-11-27 15:39)
+PASS  completeness     48/48 hours have >= 8 tournaments, every Hourly Bullet tournament has games (2026-11-27T15:00:00Z .. 2026-11-29T14:00:00Z)
+PASS  freshness        newest finished tournament 0.20h old (limit 1.5h), newest game 0.22h old (limit 4.0h)
 4 checks | 4 PASS | 0 ALARM
 ```
 
