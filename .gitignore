@@ -1,6 +1,11 @@
 data/*.db
 data/*.sqlite
 data/*.sqlite3
+data/*.db-journal
+data/raw
+src/checks
+
+
 *.db
 *.sqlite3
 
