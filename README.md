@@ -188,15 +188,16 @@ erDiagram
         INTEGER black_rating_diff
         TEXT retrieved_at
     }
-    QUARANTINE_GAME {
+   QUARANTINE_GAME {
         INTEGER quarantine_id PK
         TEXT game_id
         TEXT reason
         TEXT raw_record
         TEXT retrieved_at
     }
+```
 
-`quarantine_game` is deliberately not linked to any table by a foreign key: it holds games that could not be loaded because no matching tournament or opening row exists. `game_id` and `raw_record` keep the source's raw values, and `reason` says why the game was not loaded.
+`quarantine_game` is deliberately not linked to any table by a foreign key: it holds games that could not be loaded because no matching tournament or opening row exists.
 
 `game` uses the Lichess GameId as its primary key because it is an event table, and the id is what identifies one game. `opening` is unique on `(eco, name)` together; `eco` alone is not unique.
 
