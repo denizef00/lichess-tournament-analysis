@@ -10,7 +10,7 @@ GitHub TSVs ─┘                                                              
 
 | Step | Input | Output | Rebuildable from |
 |---|---|---|---|
-| ingest (`src/ingest.py`) | Lichess `/api/tournament`, `/api/tournament/{id}/games`, chess-openings TSVs, last success in `pipeline_log.db` | `data/raw/tournaments/*.json`, `data/raw/games/*.pgn`, `data/raw/openings/*.tsv` (never overwritten) | Not rebuildable: the source remembers only about 70 minutes, so the raw files are the only copy |
+| ingest (`src/ingest.py`) | Lichess `/api/account` (credential check), `/api/tournament`, `/api/tournament/{id}/games`, chess-openings TSVs, last success in `pipeline_log.db` | `data/raw/tournaments/*.json`, `data/raw/games/*.pgn`, `data/raw/openings/*.tsv` (never overwritten) | Not rebuildable: the source lists only its 20 most recently finished tournaments, so the raw files are the only copy |
 | load (`src/load.py`) | `data/raw/**` | M2 tables in `data/lichess.db` (tournament, player, opening, opening_line, game, quarantine_game) | Raw files (`--skip-ingest`) |
 | clean (`src/clean.py`) | M2 tables | `tournament_clean`, `game_clean` | M2 tables |
 | validate (`src/validate.py`) | clean tables, `--run-time` | 12 checks, exit code 1 on any STOP | Nothing to rebuild |
@@ -21,28 +21,41 @@ GitHub TSVs ─┘                                                              
 |---|---|---|
 | Ingestion: where each run starts | Last successful ingest from `pipeline_log.db` minus the overlap; first run falls back to the newest raw tournament file | A run that fails or is missed does not advance the start point, so the next run covers the whole gap |
 | Overlap | 120 minutes | No tournament was ever listed late (delay table below), so the overlap is only a safety margin; re-checking costs nothing because downloads are de-duplicated by tournament id |
-| Loading | Full reload of all raw files on every run | Simple and correct: the guarded upsert makes re-reading old files harmless. Since 2026-11-26 12:30 UTC `load.py` took 10.6 s on average (maximum 44.2 s, 85 runs) with 137 MB of raw data, up from 2 to 4 s on 2026-11-24 with 33 MB. Raw data grows by about 35 MB per day and load time roughly linearly (about 0.09 s per MB). The 180-second step timeout would be reached at about 2 GB, in roughly 7 to 8 weeks (mid-January 2027). Memory may become the limit earlier: `read_games` keeps every parsed game in memory before writing (not measured). Then we switch to incremental loading with a manifest table of loaded files, written in the same transaction as the rows it describes. |
+| Loading | Full reload of all raw files on every run | Simple and correct: the guarded upsert makes re-reading old files harmless. Since 2026-11-26 12:30 UTC `load.py` took 10.6 s on average (maximum 44.2 s, 85 runs) with 137 MB of raw data, up from 2 to 4 s on 2026-11-24 with 33 MB. Raw data grows by about 35 MB per day and load time roughly linearly (about 0.09 s per MB). The 180-second step timeout would be reached at about 2 GB, in roughly 7 to 8 weeks (mid-January 2027). Memory may become the limit earlier: `read_games` keeps every parsed game in memory before writing (not measured).A `load` run already hit its 180-second limit once, on 2026-11-28 10:34 UTC, while the machine or network was slow (cause unknown), so the real margin is smaller than the linear estimate. Then we switch to incremental loading with a manifest table of loaded files, written in the same transaction as the rows it describes. |
 | Version rule | `retrieved_at` (timestamp in the raw file name); upserts are guarded with `WHERE excluded.retrieved_at > <table>.retrieved_at` | A backfill that re-reads an old file cannot undo a newer value |
 | Cleaning | Full rebuild | `clean.py` deletes and re-inserts both clean tables from the M2 tables in one transaction on every run, so flags are always computed on the whole history and batch boundaries cannot change them. Old flags can change as history grows: `stale_snapshot` is judged against the newest retrieval time and the IQR fences move with the data. Takes 9.0 s on average (maximum 19 s) at 138,862 games (run log, since 2026-11-26 12:30 UTC) |
+| Backfill | `run_pipeline.py --skip-ingest` | Everything after raw is rebuilt on every run, so after fixing a cleaning rule one command gives identical tables for the whole history. A period of raw data that was never landed cannot be backfilled: the source no longer lists it |
+| Respect of the source's terms | 15-minute interval, one request at a time | Lichess asks API clients to make one request at a time and to wait a full minute after HTTP 429 (https://lichess.org/page/api-tips); `ingest.py` does so (`Retry-After` or 60 s x attempt). Per run: one `/api/account`, one `/api/tournament`, one games request per new Hourly Bullet tournament (about two per hour), 1 s pause between downloads |
 | The clock | `--run-time`, default now (UTC); every step receives it | Same run time on the same raw data gives identical tables |
-| Schedule | Every 15 minutes (Windows Task Scheduler) | The source lists only its 20 most recently finished tournaments, so we poll often to keep the gap between two polls small. TODO: state how many consecutive missed runs are safe, after the re-measurement |
+| Schedule | Every 15 minutes (Windows Task Scheduler) | The source lists only its 20 most recently finished tournaments, so we poll often to keep the gap between two polls small. At all 207 polls we measured, the oldest listed tournament was at least 66 minutes old (median 82), so a gap of up to about an hour is covered. Two missed runs in a row (a gap of about 45 minutes) leave a margin of more than 20 minutes (we drilled this, see "Missed runs"); three missed runs (60 minutes) are at the edge of the margin; longer outages can lose tournaments |
+
+### validate.py in M5
+
+- Freshness is measured from `--run-time`, not from the newest row: the newest game must be at most 4 hours before the run time. We use 4 hours because Hourly Bullet once skipped two hours in a row (2.6 hours without new games on 2026-11-23). `monitor.py` has the same limit for games.
+- Volume: the number of games landed in the 3 hours before `--run-time` is compared with the median hourly count x 3; zero, or more than 10 times that, is a WARN. A per-run comparison would warn permanently, because most 15-minute runs land nothing (Hourly Bullet finishes only at about :27 and :57). Until 6 hours of history exist the check has no baseline and passes.
+- The WARN "every finished tournament has games" fired on every run (508 of 568 finished tournaments without games on 2026-11-24, 1,447 of 1,612 on 2026-11-27), because by design we download games only for tournaments whose name contains "Hourly Bullet". A WARN that fires on every run stops being read, so we downgraded it deliberately: `validate.py` now only checks that at least one finished tournament has ingested games, and the stronger rule lives where it can fail for a real reason: `monitor.py` raises an ALARM for every Hourly Bullet tournament older than 90 minutes that has no games.
+- On a healthy build the result is 12 checks, 0 STOP and 0 WARN.
 
 ### How late our data arrives
 
-Measured from our own raw files with `src/delay_report.py` (consecutive polls at most 130 minutes apart):
+Measured from our own raw files with `src/delay_report.py` (207 polls up to 2026-11-26; consecutive polls at most 130 minutes apart):
 
 | Measure | n | min | median | max (minutes) |
 |---|---|---|---|---|
-| Tournament finished after the previous poll, until we saw it | 34 | 21.3 | 24.5 | 57.3 |
+| Tournament finished after the previous poll, until we saw it | 115 | 6.3 | 6.7 | 57.3 |
 | Tournament already finished at the previous poll but listed late | 0 | – | – | – |
-| Game played_at to our download (includes our own polling interval) | 36,936 | 9.8 | 46.0 | 99.4 |
-| Last game ended relative to nominal tournament end | 39 | -1.7 | -0.8 | -0.5 |
+| Game played_at to our download (includes our own polling interval) | 105,186 | 6.8 | 26.5 | 99.4 |
+| Last game ended relative to nominal tournament end | 120 | -1.8 | -0.8 | -0.5 |
 
-No tournament was listed late, no tournament metadata (nbPlayers, status) changed between polls (0 of 79), and all games end before the nominal end of the tournament. A tournament's games are therefore final when it first appears as finished, and one download per tournament id is enough.
+No tournament was listed late, no tournament metadata (nbPlayers, status) changed between polls (0 of 2,933), and all games end before the nominal end of the tournament. A tournament's games are therefore final when it first appears as finished, and one download per tournament id is enough.
 
 ### The source's memory
 
-TODO: rewrite after the re-measurement with `src/delay_report.py`. What we know so far: `/api/tournament` returns exactly the 20 most recently finished tournaments of all kinds, not a fixed time window. About 15 to 22 tournaments finish per hour (about 3 at :27 and 12 to 19 at :57), so how far back the list reaches depends on the minute of the hour: a short gap is fully covered, but a gap that spans two finish groups can exceed 20 tournaments, and the oldest ones are then lost for good.
+`/api/tournament` returns exactly the 20 most recently finished tournaments of all kinds, not a fixed time window (list size was 20 at all 207 polls up to 2026-11-26). At every poll the oldest listed tournament was between 66 and 112 minutes old (median 82).
+
+Tournaments finish in bursts at about :27 and :57, and 14 to 23 tournaments of all kinds finish per hour. Between two polls 15 minutes apart at most 13 tournaments were new (median 1.5, 178 pairs), so the list has a margin of 7. Between two polls 40 to 130 minutes apart (21 pairs, mostly from the hourly schedule) up to 20 were new, and in one pair all 20 listed tournaments were new: the list overflowed there (incident below).
+
+Rule: a gap loses data only if more than 20 tournaments finish in it, in other words if it is longer than how far back the list reaches (at least 66 minutes in our measurements). With the 15-minute schedule two missed runs in a row (about 45 minutes) are covered, three (60 minutes) are at the edge, and a longer gap can lose the oldest tournaments for good.
 
 Known incident: on 2026-11-24 the scheduled run at 05:18 UTC failed (network), so the gap between the successful runs at 04:18 and 06:18 was 120 minutes, still on the hourly schedule. 33 tournaments finished in that gap (15 in the 04:00 hour, 18 in the 05:00 hour) but the source lists only 20: we saw only 4 of the 15 and 16 of the 18 finishing (`src/completeness_report.py --hours 8 --now 2026-11-24T10:00:00Z`). The other 13 stay in the database as stale snapshots (`status_flag = stale_snapshot` in `tournament_clean`). None of them was an Hourly Bullet tournament (none finished in the 04:00 hour; both of the 05:00 hour have their games), so no game data was lost. This is why the schedule is now every 15 minutes.
 
@@ -50,21 +63,44 @@ How we notice: `ingest.py` compares the time of the last successful ingest with 
 
 ## 3. Operations
 
-- Run by hand: `python src/run_pipeline.py`
-- Rebuild / backfill: `python src/run_pipeline.py --skip-ingest` rebuilds `lichess.db` and the clean tables from the landed raw data without the network. Everything after raw is rebuilt, so after fixing a cleaning rule this one command re-cleans the whole history and gives identical tables.
-- Check health: `python src/monitor.py`
-- Exit codes: 0 success · 1 a step failed (or validate found a STOP) · 2 authentication failure in ingest · 75 another run is in progress · 124 a step timed out
-- Logs: `data/pipeline_log.db` (table `pipeline_run`), `logs/pipeline.log`, `logs/monitor.log` (TODO: confirm the redirect works under Task Scheduler)
-- Schedule: `ops/task_scheduler.xml` (pipeline) and `ops/monitor_task.xml` (monitor, a few minutes later), imported in Windows Task Scheduler
-- Drill hooks (off by default, only for the failure drills in section 4): `PIPELINE_DRILL_TIMEOUT=clean=1` overrides one step's timeout in `run_pipeline.py`; `PIPELINE_DRILL_FAIL_CLEAN=1` makes `clean.py` raise after it deleted `game_clean`, inside its transaction.
+- Run by hand: `python src/run_pipeline.py` (`--run-time 2026-11-28T08:10Z` fixes the pipeline clock; default is now)
+- Rebuild / backfill: `python src/run_pipeline.py --skip-ingest` rebuilds `lichess.db` and the clean tables from the landed raw data without the network; after a change to a cleaning rule this re-cleans the whole history and gives identical tables
+- Check health: `python src/monitor.py [--now ISO]` (exits 1 on any ALARM); tournaments per finish hour: `python src/completeness_report.py --hours 6`; run log summary: python src/run_log_summary.py
+- Exit codes (the runner exits with the failing step's own code): 0 success · 1 a step failed (ingest could not fetch or the token is missing, load or clean error, validate found a STOP) · 2 authentication failure in ingest (401/403) · 3 ingest exited 0 but landed no tournaments file · 75 another run is in progress · 124 a step timed out
+- Logs: run log `data/pipeline_log.db` (table `pipeline_run`); `logs/pipeline.log` and `logs/monitor.log` (written by the `.bat` wrappers)
+- Schedule: `ops/task_scheduler.xml` (pipeline) and `ops/monitor_task.xml` (monitor), imported in Windows Task Scheduler; they call `ops/run_pipeline.bat` and `ops/run_monitor.bat`
+- Drill hooks (off by default, only for the failure drills in section 4): `PIPELINE_DRILL_TIMEOUT=clean=1` overrides one step's timeout in `run_pipeline.py`; `PIPELINE_DRILL_FAIL_CLEAN=1` makes `clean.py` raise after it deleted `game_clean`, inside its transaction
 
 ## 4. Evidence
 
 ### The schedule
-TODO: machine (whose computer), interval, the two committed XML files.
 
+Machine: Deniz Efe's Windows computer (host `DESKTOP-TI7C0H2`). Interval: every hour from the first scheduled run on 2026-11-23 16:18 UTC; every 15 minutes since 2026-11-24 12:03 UTC, after we measured that the source lists only its 20 most recent tournaments. Pipeline task `LichessPipeline`: starts at :03, :18, :33 and :48 (+57 s); monitor task `LichessMonitor`: :10, :25, :40 and :55 (+08 s). Turkey is UTC+3 all year, so the minutes are the same in local time and UTC; the run log stores UTC. Task settings: runs whether the user is logged on or not, does not start a new instance while one runs (`IgnoreNew`), does not catch up missed starts (`StartWhenAvailable` false). Committed files: `ops/task_scheduler.xml`, `ops/monitor_task.xml`, `ops/run_pipeline.bat`, `ops/run_monitor.bat`.
 ### The run log
-TODO: one query and its output (first run, last run, number of runs, days covered, failures by step and cause).
+
+`src/run_log_summary.py` (read-only) summarises `data/pipeline_log.db`. Output on the day we tagged:
+
+```text
+TODO paste the output of python src/run_log_summary.py
+```
+
+The first run (2026-11-23 15:24 UTC) was started by hand; the first scheduled run was at 16:18 UTC. The third column of the per-day table counts runs that started at a scheduled minute (:03, :18, :33 or :48, with up to a minute of start delay); it is an approximation, because a run started by hand at such a minute is counted too. The counts equal the number of scheduled slots of each day: 8 on 23 November (hourly), 61 on 24 November (60 slots plus the run started by hand at 11:49), 96 on 25 and 27 November, 94 on 26 November (96 minus the two runs missed on purpose, see "Missed runs"). No other scheduled run was missed; the extra runs on 28 November are the ones we started by hand for the drills. Scheduled runs exist on every UTC calendar day from 2026-11-23 to the day we tagged (TODO: 7 days; counted from the first scheduled run it is TODO days and hours).
+
+The runner stops at the first failed step, so every failed run has exactly one failed step row. Counts as of 2026-11-28 20:40 UTC (TODO update from the tag-day output and add new failures):
+
+| Step, exit code | Runs | Cause |
+|---|---|---|
+| validate 124 | 73 | missing index on `game.tournament_key`, see "Validate timeouts" |
+| ingest 1 | 17 | network, see "Ingest failures from network problems" |
+| ingest 124 | 3 | 2026-11-26 14:19 and 14:34: network (output not stored then); 2026-11-28 15:03: failed tournament list followed by the openings download, over the 300 s limit |
+| ingest 2 | 1 | drill 1, wrong token (deliberate) |
+| load 1 | 2 | 2026-11-24 21:19: `database is locked` while we ran `validate.py` and `monitor.py` by hand; 2026-11-28 12:34: `ModuleNotFoundError: No module named 'db'`, most likely a file in `src/` that was being edited at that moment; the next run succeeded |
+| load 124 | 1 | 2026-11-28 10:34, 180-second timeout, cause unknown; the `ingest` steps of the same hour took 47, 85 and 113 s instead of 1 to 35 s, so the machine or network was slow |
+| clean 1 | 2 | drill 2 (deliberate); 2026-11-27 14:18: `NameError: name 'GAME_INSERT' is not defined`, a half-applied edit of `clean.py`; the next run succeeded |
+| clean 124 | 1 | drill 3 (deliberate) |
+
+Every failed run stopped at its failed step and ran nothing after it; apart from the `validate` timeouts (fixed on 2026-11-27) the next scheduled run completed all steps again.
+Gaps between two successful `ingest` runs: all are at most 60 minutes (the hourly schedule) except one of 120 minutes (2026-11-24 04:18 to 06:18, see "The source's memory"). The source's list always reached back at least 66 minutes, so that is the only gap it could not cover and the only time the pipeline could have lost data; what was lost is described there.
 
 ### Missed runs
 
@@ -86,7 +122,26 @@ Completeness before and after (`src/completeness_report.py`, evaluated as of 12:
 Row counts went from 1,640 to 1,653 tournaments and from 105,964 to 106,941 games (+977). The next run (12:18:59) added nothing. Nothing was lost because only one finish burst (:57) fell into the 41-minute gap, fewer than the 20 tournaments the source lists. No `WARN DATA GAP` was printed.
 
 ### Drills
-TODO: six short entries (wrong credential, failing step, hanging step, two runs at once, missed runs, old file re-loaded).
+
+All times UTC, run by hand on 2026-11-28; `pipeline_run` rows are in `data/pipeline_log.db`.
+
+**1. Credential failure.** First attempt at 13:52 with a wrong `LICHESS_API_TOKEN`: the run succeeded, because the public Lichess endpoints accept any token (`/api/tournament` returned 200, `/api/account` returned 401). We added a credential check against `/api/account` at the start of every ingest and repeated the drill at 17:41. Result: `[Auth Error] Authorization error 401: https://lichess.org/api/account`, `RESULT: FAILED at step ingest (exit 2)`, runner exit code 2. The log has one row for the run (`ingest`, exit code 2) and none after it.
+
+**2. A step that fails.** At 13:53 we ran `run_pipeline.py --skip-ingest` with `PIPELINE_DRILL_FAIL_CLEAN=1`, which makes `clean.py` raise after `DELETE FROM game_clean`, inside its transaction. `clean` exited 1, the runner stopped and exited 1. The log has `load` (0) and `clean` (1), no `validate`. The database is unchanged: `count(*), sum(white_elo), sum(white_rating_diff)` of `game_clean` was `(181671, 340268816, 16217)` before and after, so the transaction was rolled back.
+
+**3. A step that hangs.** At 13:54 we ran `run_pipeline.py --skip-ingest` with `PIPELINE_DRILL_TIMEOUT=clean=1` (the timeout of `clean` set to 1 second). Result: `clean TIMEOUT (exit 124)`, `Step timed out after 1s`, runner exit code 124. The log has `load` (0) and `clean` (124), no `validate`; the same three numbers as above before and after. Real timeouts happened as well: `validate` exit 124 in 73 runs (see "Validate timeouts") and `ingest` exit 124 on network outages.
+
+**4. Two runs at once.** At 18:21 we started a run in the background and, 8 seconds later, a second one. While the first was working, `data/pipeline.lock` existed (`pid=164664 started_at=2026-11-28T18:21:05`). The second run printed `RESULT: NOT STARTED, another run is in progress ... Exit 75` and exited with code 75. The first run finished with exit code 0 and removed the lock. `pipeline_run` has the four steps of the first run only (run_time 2026-11-28T18:21:05.58) and no row for the second.
+
+**5. An old file re-loaded.** `src/drill_old_file.py` works on a copy of the database. It re-loaded `data/raw/tournaments/20261123T221859Z.json` (142 tournaments), 122 of which differ from the newer versions in the database (different `status` or `nb_players`), through the same guarded upsert `load.py` uses (`ON CONFLICT ... DO UPDATE ... WHERE excluded.retrieved_at > tournament.retrieved_at`). Result: 0 rows changed. As a control we loaded the same records stamped as newer than everything: 122 rows changed, so the zero is the effect of the guard.
+
+**6. Missed runs.** See "Missed runs" above (2026-11-26, two scheduled runs missed, `monitor.py` ALARM, data recovered).
+
+### Ingest that did nothing (2026-11-28)
+
+The run at 12:49 UTC logged its `ingest` step as SUCCESS (exit code 0) although it landed no data: a copy-and-paste mistake had put the cleaning code into `src/ingest.py`, so the "ingest" step ran `clean`. `data/raw/tournaments` has no file for that run's time (files for 12:19:01, 12:34:01 and 12:53:21 exist), and `check_landed.py` found no other successful ingest run without a file (1 of the successful ingest runs, 26.7 s). We noticed it when the repository scan for SQL string concatenation reported cleaning code inside `src/ingest.py`, restored the file, and ran the pipeline by hand at 12:53 with a 12-hour overlap: nothing was left to download (in window 2, to download 0), so no data was lost.
+
+Two design choices limited the damage: the false success moved the start of the next window forward by only one 15-minute run, and the 120-minute overlap covers more. Lesson: an exit code of 0 does not prove that a step did its work. `run_pipeline.py` now also checks that ingest landed a tournaments file and otherwise stops with exit code 3 (`ingest exited 0 but landed no tournaments file`).
 
 ### Validate timeouts (2026-11-26 and 2026-11-27)
 
@@ -107,30 +162,43 @@ Cause: the check "finished tournaments have ingested games" ran one query per to
 
 Fix: `CREATE INDEX IF NOT EXISTS idx_game_tournament ON game (tournament_key)` in `sql/schema.sql`, so a rebuild with `--skip-ingest` gets it too. `validate.py` now takes 6.9 s on 138,862 games with all 12 checks PASS, and the run at 2026-11-27 10:18 UTC finished all four steps successfully.
 
-### Ingest timeouts (2026-11-26)
+### Ingest failures from network problems (2026-11-24 to 2026-11-28)
 
-The runs at 14:19 and 14:34 UTC ended with `ingest` exit code 124 after 300 s (`Step timed out after 300s`); the runner stopped at that step and ran nothing after it. The run at 14:49 completed all steps. We do not know why the requests hung: the runner did not keep the step's partial output (section 5).
+As of 2026-11-28 20:40 UTC, 17 runs failed in `ingest` with exit code 1 and 3 more were killed by the 300-second step timeout (exit code 124). All are network problems between this computer and Lichess. Each stopped the run at `ingest`; the next runs completed all steps again. The computer reaches Lichess through Cloudflare WARP since 2026-11-24, because the university network blocks the connection (the first failure, 2026-11-24 05:18); WARP dropouts are the likely cause of the later ones, but we did not verify it.
 
-### Ingest that did nothing (2026-11-28)
+| Pattern | Runs | Duration | What the log shows |
+|---|---|---|---|
+| Connection failed at once | 3 | 62 to 68 s | 2026-11-24 05:18, 2026-11-25 11:18 and 11:33. The retry waits alone add up to 62 s (2+4+8+16+32), so all five attempts failed immediately |
+| Connect timeouts | 12 | 263 to 274 s | One failed request takes about 262 s to give up: five attempts of about 40 s plus 62 s of waiting. Tournament list failed in 7 runs, the credential check in 4 and, on 2026-11-28 16:33, the download of one game file (the list had arrived) |
+| Connection reset by the remote host (WinError 10054) | 2 | 18 to 25 s | 2026-11-24 14:03 and 20:03. The ingest of that day did not catch this exception, so the step ended with a traceback; it now retries on any `requests` error |
+| Killed by the step timeout (exit code 124) | 3 | 300 s | 2026-11-26 14:19 and 14:34 (the runner did not yet store the output of a killed step); 2026-11-28 15:03: the tournament list failed after about 262 s and the openings download that followed (its 24-hour cache had expired) ran into the 300-second limit; the output shows openings a, b and c downloaded |
 
-The run at 12:49 UTC logged its `ingest` step as SUCCESS (exit code 0) although it landed no data: a copy-and-paste mistake had put the cleaning code into `src/ingest.py`, so the "ingest" step ran `clean`. `data/raw/tournaments` has no file for that run's time (files for 12:19:01, 12:34:01 and 12:53:21 exist), and `check_landed.py` found no other successful ingest run without a file. We noticed it when the repository scan for SQL string concatenation reported cleaning code inside `src/ingest.py`, restored the file, and ran the pipeline by hand at 12:53 with a 12-hour overlap: nothing was left to download (in window 2, to download 0), so no data was lost.
+`monitor.py` raised `ALARM last_success` whenever two runs in a row failed (limit 0.5 h). The next successful run fetched everything that was missed, because the window starts at the last successful ingest and downloads are de-duplicated by tournament id.
 
-Two design choices limited the damage: the false success moved the start of the next window forward by only one 15-minute run, and the 120-minute overlap would have covered more. Lesson: an exit code of 0 does not prove that a step did its work. `run_pipeline.py` now also checks that ingest landed a tournaments file and otherwise stops with exit code 3 (`ingest exited 0 but landed no tournaments file`).
+### Each monitor check shown to ALARM
 
-### What monitor.py raised on its own
+| Check | How we made it fail | Output |
+|---|---|---|
+| last_success | Missed-run drill 2026-11-26 (task disabled after the 11:34 run); the monitor task logged it at 12:10 UTC | `ALARM last_success last complete run 04e3870f finished 0.57h ago (limit 0.5h)` |
+| gaps | Same drill, after the recovery run | `ALARM gaps max gap 0.69h (2026-11-26 11:34 -> 12:15, limit 0.4h, ...)` |
+| completeness | `--now` set 20 minutes ahead during the drill, when the 11:00 hour had only 5 finished tournaments; again on 2026-11-28 with `--now` six hours ahead | `ALARM completeness 1/48 hours below 8 tournaments: 2026-11-26T11h=5`; `ALARM completeness 5/47 hours below 8 tournaments: 2026-11-28T18h=0, ...; 6 Hourly Bullet tournaments without games` |
+| freshness | `--now` six hours ahead, 2026-11-28 | `ALARM freshness newest finished tournament 6.44h old (limit 1.5h), newest game 7.46h old (limit 4.0h)` |
 
-- Early version of the completeness check: it alarmed for 17 consecutive monitor runs (about 4 hours, 2026-11-24, `logs/monitor.log` lines 136 to 234) because it expected an Hourly Bullet tournament in every hour and Lichess did not run one at 16:00. We changed the check to count tournaments of any kind per hour (minimum 8) and to require games for every Hourly Bullet tournament that exists; the alarms stopped.
-- `ALARM last_success` on 2026-11-26 15:10 local (12:10 UTC) and `ALARM gaps` at 15:25 local: the missed-run drill above.
-- `ALARM last_success` from about 2026-11-26 18:05 UTC until the fix on 2026-11-27 10:15 UTC: the validate timeouts above.
+Alarms we did not plan: `ALARM last_success` during the validate timeouts (intermittently from 2026-11-26 13:19 UTC, continuously from 18:03 UTC until the fix on 2026-11-27 about 10:15 UTC, see above), and the first version of the completeness check, which alarmed in 17 consecutive monitor runs (2026-11-24, `logs/monitor.log` lines 136 to 234) because it expected an Hourly Bullet tournament in every hour and Lichess did not run one at 16:00. We changed it to count tournaments of any kind per hour (minimum 8) and to require games for every Hourly Bullet tournament that exists; the alarms stopped, and every outage of two ingest runs in a row (for example 2026-11-25 11:18 and 11:33), because the last complete run was then older than 0.5 h.
 
 ### monitor.py on the day we tagged
 TODO: pasted output.
 
 ## 5. What can still go wrong
 
-TODO, fill at the end. Already known:
-- An outage during which more than 20 tournaments finish (roughly one to two hours, depending on the minute of the hour) loses the oldest ones for good; we detect it, we cannot repair it. It happened once, on the old hourly schedule (see "The source's memory"); only tournaments we do not download games for were affected.
-- A run killed by a power cut leaves `data/pipeline.lock`; a lock older than 30 minutes is treated as stale.
-- Nobody is notified when `monitor.py` raises an ALARM; it only writes to `logs/monitor.log`. On 2026-11-26/27 the pipeline had no complete successful run for about 16 hours before we noticed. A real deployment would send an e-mail or message when the monitor exits with a non-zero code.
-- Step timeouts are fixed constants (ingest 300 s, load 180 s, clean 180 s, validate 120 s) and the work grows with the data. `validate` reached its limit after three days; `load` (average 10.6 s since 2026-11-26) and `clean` (9.0 s) will follow, and the monitor then sees it only as a failed run.
-- When a step is killed by its timeout the log records only `Step timed out after Ns`, not what the step had printed until then, so the cause of the two ingest timeouts on 2026-11-26 is unknown.
+- An outage during which more than 20 tournaments finish (roughly one to two hours, depending on the minute of the hour) loses the oldest ones for good; we detect it (`WARN DATA GAP`, completeness ALARM), we cannot repair it. It happened once, on the hourly schedule (see "The source's memory"); only tournaments we do not download games for were affected.
+- If the computer is off or asleep nothing runs, and nothing can report it: `monitor.py` runs on the same machine. A second machine or an external heartbeat service would be needed. The task is also set not to start on battery power.
+- Nobody is notified when `monitor.py` raises an ALARM; it only writes to `logs/monitor.log`. On 2026-11-26/27 the pipeline had no complete successful run for about 16 hours before we noticed.
+- A step that exits 0 without doing its work is caught only for `ingest` (file check, exit code 3; see "Ingest that did nothing"); `load`, `clean` and `validate` are trusted on their exit codes.
+- Step timeouts are fixed constants (ingest 300 s, load 180 s, clean 180 s, validate 120 s) and the work grows with the data. `validate` reached its limit after three days; `load` (10.6 s on average) and `clean` (9.0 s) will follow.
+- The connection to Lichess depends on Cloudflare WARP because the university network blocks it; 17 ingest runs failed on network errors in five days. A failed request takes about 262 s to give up (five attempts of about 40 s plus 62 s of waiting), which leaves 38 s of the 300-second step limit, so a second slow request in the same run exceeds it; the runner then stops and the next run catches up.
+- The Lichess endpoints that list and export tournaments accept any token; a revoked token is noticed only through the `/api/account` check at the start of each ingest.
+- A run killed by a power cut leaves `data/pipeline.lock`; a lock older than 30 minutes is treated as stale, so up to two runs exit with 75 in the meantime.
+- The raw files are the only copy of the data (the source forgets), they are not backed up, and the repository holds only a sample.
+- We download games only for tournaments whose name contains "Hourly Bullet"; the other tournaments exist as metadata only, and 331 tournaments seen only before they finished carry `stale_snapshot` in `tournament_clean` (their status is NULL).
+- `monitor.py` thresholds (at least 8 finished tournaments per hour, freshness limits) come from three days of observation; if Lichess changes its schedule they would raise false ALARMs.
