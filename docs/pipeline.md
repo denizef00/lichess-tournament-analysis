@@ -81,12 +81,31 @@ Machine: Deniz Efe's Windows computer (host `DESKTOP-TI7C0H2`). Interval: every 
 `src/run_log_summary.py` (read-only) summarises `data/pipeline_log.db`. Output on the day we tagged:
 
 ```text
-TODO paste the output of python src/run_log_summary.py
+first run 2026-11-23T15:24:21.446854+00:00
+last run  2026-11-29T11:18:59.255773+00:00
+runs 506, step rows 1950, days covered 7
+--- per day (UTC): runs, scheduled-pattern runs (about), runs with a failed step
+('2026-11-23', 9, 8, 0)
+('2026-11-24', 62, 61, 7)
+('2026-11-25', 96, 96, 3)
+('2026-11-26', 95, 94, 34)
+('2026-11-27', 96, 96, 43)
+('2026-11-28', 102, 96, 13)
+('2026-11-29', 46, 46, 0)
+--- failures by step and exit code: count, first, last
+('clean', 1, 2, '2026-11-27T14:18', '2026-11-28T13:53')
+('clean', 124, 1, '2026-11-28T13:54', '2026-11-28T13:54')
+('ingest', 1, 17, '2026-11-24T05:18', '2026-11-28T20:33')
+('ingest', 2, 1, '2026-11-28T17:41', '2026-11-28T17:41')
+('ingest', 124, 3, '2026-11-26T14:19', '2026-11-28T15:03')
+('load', 1, 2, '2026-11-24T21:19', '2026-11-28T12:34')
+('load', 124, 1, '2026-11-28T10:34', '2026-11-28T10:34')
+('validate', 124, 73, '2026-11-26T10:48', '2026-11-27T10:03')
 ```
 
-The first run (2026-11-23 15:24 UTC) was started by hand; the first scheduled run was at 16:18 UTC. The third column of the per-day table counts runs that started at a scheduled minute (:03, :18, :33 or :48, with up to a minute of start delay); it is an approximation, because a run started by hand at such a minute is counted too. The counts equal the number of scheduled slots of each day: 8 on 23 November (hourly), 61 on 24 November (60 slots plus the run started by hand at 11:49), 96 on 25 and 27 November, 94 on 26 November (96 minus the two runs missed on purpose, see "Missed runs"). No other scheduled run was missed; the extra runs on 28 November are the ones we started by hand for the drills. Scheduled runs exist on every UTC calendar day from 2026-11-23 to the day we tagged (TODO: 7 days; counted from the first scheduled run it is TODO days and hours).
+The first run (2026-11-23 15:24 UTC) was started by hand; the first scheduled run was at 16:18 UTC. The third column of the per-day table counts runs that started at a scheduled minute (:03, :18, :33 or :48, with up to a minute of start delay); it is an approximation, because a run started by hand at such a minute is counted too. The counts equal the number of scheduled slots of each day: 8 on 23 November (hourly), 61 on 24 November (60 slots plus the run started by hand at 11:49), 96 on 25 and 27 November, 94 on 26 November (96 minus the two runs missed on purpose, see "Missed runs"). No other scheduled run was missed; the extra runs on 28 November are the ones we started by hand for the drills. Scheduled runs exist on every UTC calendar day from 2026-11-23 to the day we tagged. Scheduled runs exist on every UTC calendar day from 2026-11-23 to 2026-11-29 (7 calendar days); counted from the first scheduled run (2026-11-23 16:18 UTC) to the last run before tagging it is 5 days and 19 hours..
 
-The runner stops at the first failed step, so every failed run has exactly one failed step row. Counts as of 2026-11-28 20:40 UTC (TODO update from the tag-day output and add new failures):
+The runner stops at the first failed step, so every failed run has exactly one failed step row. Counts as of 2026-11-29 11:18 UTC:
 
 | Step, exit code | Runs | Cause |
 |---|---|---|
@@ -187,8 +206,15 @@ As of 2026-11-28 20:40 UTC, 17 runs failed in `ingest` with exit code 1 and 3 mo
 Alarms we did not plan: `ALARM last_success` during the validate timeouts (intermittently from 2026-11-26 13:19 UTC, continuously from 18:03 UTC until the fix on 2026-11-27 about 10:15 UTC, see above), and the first version of the completeness check, which alarmed in 17 consecutive monitor runs (2026-11-24, `logs/monitor.log` lines 136 to 234) because it expected an Hourly Bullet tournament in every hour and Lichess did not run one at 16:00. We changed it to count tournaments of any kind per hour (minimum 8) and to require games for every Hourly Bullet tournament that exists; the alarms stopped, and every outage of two ingest runs in a row (for example 2026-11-25 11:18 and 11:33), because the last complete run was then older than 0.5 h.
 
 ### monitor.py on the day we tagged
-TODO: pasted output.
+Run on 2026-11-29 at 11:22 UTC, after the run of 11:18 UTC had completed all four steps:
 
+```text
+PASS  last_success     last complete run 142c64ad finished 0.05h ago (limit 0.5h)
+PASS  gaps             max gap 0.26h (2026-11-28 05:48 -> 06:04, limit 0.4h, 198 runs since 2026-11-27 11:22)
+PASS  completeness     47/47 hours have >= 8 tournaments, every Hourly Bullet tournament has games (2026-11-27T11:00:00Z .. 2026-11-29T09:00:00Z)
+PASS  freshness        newest finished tournament 0.42h old (limit 1.5h), newest game 0.44h old (limit 4.0h)
+4 checks | 4 PASS | 0 ALARM
+```
 ## 5. What can still go wrong
 
 - An outage during which more than 20 tournaments finish (roughly one to two hours, depending on the minute of the hour) loses the oldest ones for good; we detect it (`WARN DATA GAP`, completeness ALARM), we cannot repair it. It happened once, on the hourly schedule (see "The source's memory"); only tournaments we do not download games for were affected.
