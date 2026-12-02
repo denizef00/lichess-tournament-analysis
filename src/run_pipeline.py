@@ -22,8 +22,8 @@ PASS_RUN_TIME = True
 
 STEPS = [
     ("ingest", REPO_ROOT / "src" / "ingest.py", 300),
-    ("load", REPO_ROOT / "src" / "load.py", 180),
-    ("clean", REPO_ROOT / "src" / "clean.py", 180),
+    ("load", REPO_ROOT / "src" / "load.py", 300),
+    ("clean", REPO_ROOT / "src" / "clean.py", 300),
     ("validate", REPO_ROOT / "src" / "validate.py", 120),
 ]
 
