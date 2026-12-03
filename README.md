@@ -69,19 +69,17 @@ python src/test_stops.py # breaks a temporary copy once per check and confirms e
 
 `clean.py` is idempotent and atomic: it rebuilds the cleaned tables in one transaction, prints flag counts and the number of mapping rows loaded, and exits non-zero on failure. `validate.py` runs 12 checks (6 STOP, 6 WARN) and prints one PASS, WARN or STOP line per check; it exits non-zero if any STOP check fails. `test_stops.py` works on a temporary copy of the database and never touches the real one: it breaks each of the 6 STOP checks once (each exits 1 with STOP) and each of 3 WARN checks once (each exits 0 with WARN). To write a deliberately broken row it switches off SQLite CHECK constraints on the copy only, because the schema would otherwise reject the row before `validate.py` could see it. The profiling notebook is `notebooks/m3_profile.ipynb` (run it after `load.py`; it opens the database read-only).
 
-## Pipeline (M5)
+## Pipeline
 
-One command runs ingest, load, clean and validate in order, each as a separate process. It stops at the first failing step, exits with that step's exit code and records every step in a run log (`data/pipeline_log.db`, not committed).
+    python src/run_pipeline.py                # fetch, load, clean, validate
+    python src/run_pipeline.py --skip-ingest  # rebuild from landed raw data
+    python src/monitor.py                     # is it healthy?
 
-```bash
-python src/run_pipeline.py                # fetch, load, clean, validate
-python src/run_pipeline.py --skip-ingest  # rebuild from landed raw data, no network
-python src/monitor.py                     # is it healthy? exits 1 on any ALARM
-```
+**Schedule:** every 15 minutes, Windows Task Scheduler on one team member's computer. The task definitions are committed in `ops/task_scheduler.xml` (pipeline) and `ops/monitor_task.xml` (monitor).
 
-**Schedule.** The pipeline runs every 15 minutes and `monitor.py` runs every 15 minutes as a separate task (Windows Task Scheduler on Deniz Efe's computer). The tasks are in `ops/task_scheduler.xml` and `ops/monitor_task.xml`; they call `ops/run_pipeline.bat` and `ops/run_monitor.bat`, which append the output to `logs/`. Lichess lists only its 20 most recently finished tournaments, which is why the interval is short.
+**When something fails:** the runner stops at the first failing step, exits with that step's code (124 = timeout, 75 = another run in progress) and records every step in `data/pipeline_log.db`. `monitor.py` runs separately and raises an ALARM for a stalled pipeline, missed runs, missing tournaments or stale data. Design, evidence and known weak points: [docs/pipeline.md](docs/pipeline.md).
 
-**When it fails.** A failing step stops the run (exit codes: 1 step failed, 2 authentication failure, 3 ingest landed nothing, 75 another run in progress, 124 timeout) and the failure is in the run log. The next run starts from the last successful ingest minus a 120-minute overlap, so a missed or failed run loses nothing as long as fewer than 20 tournaments finish in the gap; the loader never lets an older file overwrite a newer record. `monitor.py` raises an ALARM when the last complete run is too old, when runs are missing, when an hour has too few tournaments or when the data is stale. Design, operations, evidence and known weaknesses: [docs/pipeline.md](docs/pipeline.md).
+Status: M5 — pipeline running on a schedule since 2026-11-23.
 
 **Rebuilding.** `data/raw/` in the repository is a bounded sample; the raw files the pipeline landed so far are submitted as a zip. To rebuild everything from a fresh clone, unzip them into `data/raw/` and run `python src/run_pipeline.py --skip-ingest`; with the sample alone the build works but is small. The numbers in the Data Model, Data Quality and Exploration sections describe the sample as of M3 and M4; the database built by the pipeline has grown (see `docs/pipeline.md`).
 
