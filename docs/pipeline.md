@@ -275,17 +275,18 @@ PASS  freshness        newest finished tournament 0.56h old (limit 1.5h), newest
 The ALARM is the real gap of 2026-12-01 described under "Missed runs": the pipeline is healthy now (last success, completeness and freshness pass), but the gaps check keeps reporting a gap for as long as it lies inside its 48-hour look-back window. We left it as it is instead of changing the threshold to hide it.
  
 ### monitor.py on the day we tagged `m5b` (2026-12-03)
-
-Run on 2026-12-03 at HH:MM UTC:
-
+ 
+Run on 2026-12-03 at 13:24 UTC, four minutes after the last complete run:
+ 
 ```text
-2026-12-03 13:24 UTC
 PASS  last_success     last complete run 4393e624 finished 0.07h ago (limit 0.5h)
 ALARM gaps             max gap 0.75h (2026-12-01 19:49 -> 20:34, limit 0.4h, 190 runs since 2026-12-01 13:24)
 PASS  completeness     47/47 hours have >= 8 tournaments, every Hourly Bullet tournament has games (2026-12-01T13:00:00Z .. 2026-12-03T11:00:00Z)
 PASS  freshness        newest finished tournament 0.45h old (limit 1.5h), newest game 0.46h old (limit 4.0h)
 4 checks | 3 PASS | 1 ALARM
 ```
+ 
+The ALARM is still the gap of 2026-12-01 (19:49 -> 20:34 UTC, see "Missed runs"), which lies inside the 48-hour look-back window; it leaves the window at about 2026-12-03 19:49 UTC. No larger gap has appeared since the snapshot of 2026-12-02. The other three checks pass, and the completeness check covers the whole gap (47 hours, 2026-12-01 13:00 to 2026-12-03 11:00 UTC), so nothing is missing from the data.
  
 ## 5. What can still go wrong
  
