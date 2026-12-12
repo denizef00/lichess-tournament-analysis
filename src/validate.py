@@ -6,11 +6,18 @@ import argparse
 import statistics
 import sys
 from datetime import datetime, timedelta, timezone
-
 import clean_config as C
 from db import connect, DB_PATH
+from build_serving import VARIANT, STATUS_FINISHED, FLAG_OK, LOCAL_TZ
 
 RESULTS = []
+# Serving checks: the same quality filter build_serving.py applies, recomputed from the core views.
+ANALYSIS_COUNT_SQL = """SELECT COUNT(*), COUNT(g.white_elo - g.black_elo), AVG(g.white_elo - g.black_elo)
+    FROM game_resolved g JOIN tournament_named t ON t.tournament_key = g.tournament_key
+    WHERE t.variant IS ? AND t.status IS ? AND t.status_flag IS ?
+      AND g.opening_key_flag IS ? AND g.moves_flag IS ?"""
+ANALYSIS_PARAMS = (VARIANT, STATUS_FINISHED, FLAG_OK, FLAG_OK, FLAG_OK)
+SERVING_MEAN_TOLERANCE = 1e-6
 
 # The newest game can be about 60 minutes old between two hourly tournaments, plus up to 15 minutes
 # until the next poll and the listing delay. 2 hours leaves a margin without hiding a stalled feed.
@@ -137,6 +144,39 @@ def checks(con, run_dt: datetime):
     record("STOP", not leaks, "untrusted flags have NULL cleaned value",
            ", ".join(leaks) or "0 leaks")
 
+        # ---- STOP 6: serving_game has one row per cleaned game
+    sg = scalar(con, "SELECT COUNT(*) FROM serving_game")
+    gc = scalar(con, COUNT_SQL["game_clean"])
+    record("STOP", sg == gc, "serving_game row count equals game_clean", f"{sg:,} = {gc:,}")
+
+    # ---- STOP 7: every game exactly once (missing games and duplicates are different errors)
+    missing = scalar(con, """SELECT COUNT(*) FROM game_clean c
+        LEFT JOIN serving_game s ON s.game_id = c.game_id WHERE s.game_id IS NULL""")
+    total, distinct = con.execute("SELECT COUNT(*), COUNT(DISTINCT game_id) FROM serving_game").fetchone()
+    record("STOP", missing == 0 and total == distinct, "every cleaned game appears exactly once in serving_game",
+           f"{missing} missing, {total - distinct} duplicated")
+
+    # ---- STOP 8: the summary table accounts for every analysis game
+    n_summary = scalar(con, "SELECT COALESCE(SUM(n_games), 0) FROM serving_opening_band")
+    n_flagged = scalar(con, "SELECT COUNT(*) FROM serving_game WHERE is_analysis_game = 1")
+    record("STOP", n_summary == n_flagged, "SUM(n_games) equals analysis games in serving_game",
+           f"{n_summary:,} = {n_flagged:,}")
+
+    # ---- STOP 9: the quality filter agrees with the core (catches a wrong variant: 0 = 0 above passes)
+    core_n, core_n_diff, core_mean = con.execute(ANALYSIS_COUNT_SQL, ANALYSIS_PARAMS).fetchone()
+    record("STOP", core_n == n_flagged, "analysis games equal the core recomputation",
+           f"serving {n_flagged:,} vs core {core_n:,}")
+
+    # ---- STOP 10: additive parts agree with the core mean
+    s_sum, s_n = con.execute("""SELECT COALESCE(SUM(sum_rating_diff), 0), COALESCE(SUM(n_rating_diff), 0)
+        FROM serving_opening_band""").fetchone()
+    s_mean = s_sum / s_n if s_n else None
+    same_mean = (s_mean is None and core_mean is None) or (
+        s_mean is not None and core_mean is not None
+        and abs(s_mean - core_mean) <= SERVING_MEAN_TOLERANCE)
+    record("STOP", s_n == core_n_diff and same_mean, "SUM(sum)/SUM(count) rating_diff equals core mean",
+           f"serving {s_sum}/{s_n}, core mean {core_mean}, core n {core_n_diff}")
+
     # ---- WARN 1: share of games with both elo values usable, per tournament
     low = con.execute("""
         SELECT t.source_id, AVG(c.white_elo IS NOT NULL AND c.black_elo IS NOT NULL) AS share
@@ -200,6 +240,16 @@ def checks(con, run_dt: datetime):
         typical = statistics.median(hourly) * VOLUME_WINDOW_HOURS
         anomaly = recent == 0 or (typical > 0 and recent > VOLUME_HIGH_FACTOR * typical)
         record("WARN", not anomaly, name, f"{recent:,} landed vs typical {typical:,.0f}")
+
+    # ---- WARN 7: yesterday (local day) is over but did not pass the coverage rule
+    yesterday = (run_dt.astimezone(LOCAL_TZ).date() - timedelta(days=1)).isoformat()
+    day = con.execute("SELECT is_valid_day, n_hours_with_games FROM serving_day WHERE local_date = ?",
+                      (yesterday,)).fetchone()
+    if day is None:
+        record("WARN", False, "yesterday is a valid serving day", f"{yesterday}: no serving_day row (no games)")
+    else:
+        record("WARN", day[0] == 1, "yesterday is a valid serving day",
+               f"{yesterday}: {day[1]} hours with games")
 
 
 def main():

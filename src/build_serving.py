@@ -22,6 +22,7 @@ import argparse
 import sys
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+import os
 
 from db import connect  # ASSUMPTION: adjust this line to the real db.py API
 
@@ -215,6 +216,15 @@ INDEXES = (
     "CREATE INDEX idx_serving_game_opening ON serving_game (opening_key)",
 )
 
+# Drill hooks, off by default (documented in docs/pipeline.md): PIPELINE_DRILL_SERVING=<name>
+DRILLS = ("wrong_variant", "delete_game", "corrupt_summary", "corrupt_rating_sum")
+DRILL_DELETE_GAME = """DELETE FROM serving_game WHERE game_id =
+    (SELECT MIN(game_id) FROM serving_game WHERE is_analysis_game = 1)"""
+DRILL_CORRUPT_SUMMARY = """UPDATE serving_opening_band SET n_games = n_games + 1
+    WHERE rowid = (SELECT MIN(rowid) FROM serving_opening_band)"""
+DRILL_CORRUPT_RATING_SUM = """UPDATE serving_opening_band SET sum_rating_diff = sum_rating_diff + 1000
+    WHERE rowid = (SELECT MIN(rowid) FROM serving_opening_band)"""
+
 COUNT_SQL = (
     ("serving_game", "SELECT COUNT(*) FROM serving_game"),
     ("serving_opening_band", "SELECT COUNT(*) FROM serving_opening_band"),
@@ -243,8 +253,13 @@ def register_functions(con):
     con.create_function("elo_expected", 1, elo_expected, deterministic=True)
 
 
-def build(con, index_statements=INDEXES):
+def build(con, index_statements=INDEXES, drill=""):
     """Drop and recreate the serving tables (and their indexes) in one transaction."""
+    if drill and drill not in DRILLS:  # a typo must not silently produce a clean build
+        raise ValueError(f"unknown PIPELINE_DRILL_SERVING {drill!r}, expected one of {DRILLS}")
+    params = dict(PARAMS)
+    if drill == "wrong_variant":
+        params["variant"] = "standard"  # the real bug: lowercase s
     con.execute("BEGIN")
     try:
         for stmt in DROP_STATEMENTS:
@@ -252,9 +267,15 @@ def build(con, index_statements=INDEXES):
         con.execute(CREATE_GAME)
         con.execute(CREATE_OPENING_BAND)
         con.execute(CREATE_DAY)
-        con.execute(INSERT_GAME, PARAMS)
-        con.execute(INSERT_OPENING_BAND, PARAMS)
-        con.execute(INSERT_DAY, PARAMS)
+        con.execute(INSERT_GAME, params)
+        if drill == "delete_game":
+            con.execute(DRILL_DELETE_GAME)
+        con.execute(INSERT_OPENING_BAND, params)
+        if drill == "corrupt_summary":
+            con.execute(DRILL_CORRUPT_SUMMARY)
+        if drill == "corrupt_rating_sum":
+            con.execute(DRILL_CORRUPT_RATING_SUM)
+        con.execute(INSERT_DAY, params)
         for statement in index_statements:
             con.execute(statement)
         con.execute("COMMIT")
@@ -273,7 +294,10 @@ def main():
     con.isolation_level = None  # explicit BEGIN / COMMIT above
     register_functions(con)
     try:
-        build(con)
+        drill = os.getenv("PIPELINE_DRILL_SERVING", "")
+        if drill:
+            print(f"build_serving: DRILL ACTIVE: {drill}")
+        build(con, drill=drill)
         for name, count_sql in COUNT_SQL:
             print(f"build_serving: {name}: {con.execute(count_sql).fetchone()[0]} rows")
     except Exception as exc:
