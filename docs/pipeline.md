@@ -302,4 +302,8 @@ The ALARM is still the gap of 2026-12-01 (19:49 -> 20:34 UTC, see "Missed runs")
 - The raw files are the only copy of the data (the source forgets), they are not backed up, and the repository holds only a sample.
 - We download games only for tournaments whose name contains "Hourly Bullet"; the other tournaments exist as metadata only, and 346 tournaments seen only before they finished carry `stale_snapshot` in `tournament_clean` (their status is NULL).
 - `monitor.py` thresholds (at least 8 finished tournaments per hour, freshness limits) come from a few days of observation; if Lichess changes its schedule they would raise false ALARMs.
- 
+ ### Drill switch: PIPELINE_DRILL_SERVING (off by default)
+Set before running the pipeline to break the serving build on purpose and watch validate.py stop it:
+`wrong_variant` (VARIANT "standard"), `delete_game` (removes one analysis game from serving_game),
+`corrupt_summary` (n_games + 1 in one summary row), `corrupt_rating_sum` (sum_rating_diff + 1000).
+Unset or empty = normal build. An unknown value fails the build. Run a clean build afterwards.

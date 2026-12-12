@@ -1,6 +1,6 @@
 # Serving Layer Design — Lichess tournament analysis
 
-> Status: draft. `TODO` marks what still needs evidence or the final `measure.py` run.
+> Status: final
 > Numbers in sections 2 and 4 come from `src/measure.py` and `src/measure_index_cost.py`;
 > refresh them from the fresh `--skip-ingest` build on submission day.
 
@@ -234,17 +234,28 @@ Q5 games of two openings (bootstrap input)
 
 ## 5. Validation
 
-TODO (Sude): one row per STOP check, each shown to fail once.
-
 | Check | Level | What it caught when we broke the build on purpose | Runner exit code |
-|---|---|---|---|
-| Reconciliation: `serving_game` rows = `game_clean` rows | STOP | TODO | TODO |
-| Reconciliation: `SUM(n_games)` of `serving_opening_band` = games with `is_analysis_game = 1` | STOP | TODO (a wrong `VARIANT` value left this table empty and every other check passed) | TODO |
-| Each game exactly once in `serving_game` | STOP | TODO | TODO |
-| No cleaned game without its serving row | STOP | TODO | TODO |
-| Additive parts agree: `SUM(sum_rating_diff) / SUM(n_rating_diff)` equals the mean computed from the core | STOP | TODO | TODO |
-| Coverage: number of days with `is_valid_day = 0` | WARN | not applicable | — |
+| :--- | :--- | :--- | :---: |
+| `serving_game` row count equals `game_clean` | `STOP` | `delete_game`: 7,768 vs. 7,769 | `1` |
+| Every cleaned game appears once in `serving_game` | `STOP` | `delete_game`: 1 missing, 0 duplicated. The duplicate half cannot be broken on its own: `game_id PRIMARY KEY` rejects duplicate rows during build (`ROLLBACK`). This check acts as a second safeguard | `1` |
+| `SUM(n_games)` equals analysis games in `serving_game` | `STOP` | `corrupt_summary`: 7,341 vs. 7,340. Passed on `wrong_variant` and `delete_game` because the summary is derived from a broken `serving_game` | `1` |
+| Analysis games equal the core recomputation | `STOP` | `wrong_variant`: serving 0 vs. core 7,340. `delete_game`: 7,339 vs. 7,340 | `1` |
+| `SUM(sum)/SUM(count)` `rating_diff` equals core mean | `STOP` | `corrupt_rating_sum`: actual 16,174 vs. expected 15,174. Also caught it in `wrong_variant` and `delete_game` | `1` |
+| Yesterday is a valid serving day | `WARN` | No fault-injection drill; informational only. Currently no rows for `2026-12-11` (ingest gap) | `0` |
+
+Because we do not use a star schema or Type 2 SCD, the "record without its dimension row" and "one current version per entity" checks do not apply.
 
 ## 6. What this design doesn't handle
 
-TODO (Sude), starting points: Q3 and Q5 scan `serving_game` and would be slow at 100×; no player-level questions (no player attributes stored); no time-control slicing (not carried into the serving tables); hours 7 and 19 and the December outage are gaps in the data, not something the design repairs; the full rebuild every 15 minutes is fine at 24 s but would not be at 100×. What we would change first: a per-day, per-hour aggregate for Q3.
+| Need | What happens | Evidence / reason |
+|---|---|---|
+| Q3 and Q5 at 100× | Both scan or look up in `serving_game`. Q3 would take about 33 s and Q5 about 10 s, if time grows linearly with rows (extrapolated, not measured). | Today: Q3 333.7 ms, Q5 95.0 ms on 449,577 games (section 4). |
+| Full rebuild every 15 minutes | The build takes about 24 s now. If it grows linearly, it reaches the runner's 120 s step timeout at about 5× today's rows (roughly 50 more valid days at 35,313 games per day), and at 100× it would take about 40 minutes, longer than the schedule. | `build_serving.py` drops and recreates `serving_game` every run; step timeout in `run_pipeline.py`. |
+| Questions about one player | Not served. `serving_game` carries resolved player keys, but there is no player table with attributes, and no per-player aggregate. | `player` has only `source_id`; `player_alias` has 0 rows. |
+| Slicing by time control or tournament attributes | Not served. `clock_limit`, `clock_increment` and tournament names are not carried into the serving tables. | The M4 questions never needed them; the star paragraph says when we would add them. |
+| Hours 7 and 19, and the December outage | Gaps in the data, not repaired by the design. `serving_day` marks the outage days with `is_valid_day = 0`; hours 7 and 19 stay empty. Q3 describes Hourly Bullet games only. | `check_hours.py`; the gap table in section 4. |
+| The coverage threshold (18 of 24 hours) | Tuned to the Hourly Bullet schedule. A different tournament filter or a different schedule needs a new threshold. | Normal days have 20-23 hours with games, partial days at most 15. |
+| History of `status` and `nbPlayers` | Only the last snapshot is kept (type 1). | Section 3. |
+| Repeated text per game | `serving_opening_band` repeats `opening_name` and `eco` per band. This costs little today (3,576 rows) but is the first thing a `dim_opening` would remove. | Section 2, star paragraph. |
+
+**What we would change first:** a per-day, per-hour aggregate table for Q3 (`one row per local date and local hour`, with `n_games`, `white_wins` and the same additive parts as `serving_opening_band`). It makes Q3 independent of the number of games and also lets the build skip rescanning old days. Second, an incremental build for `serving_game` (only new games), but only together with a check that the result equals a full rebuild, as the assignment requires.
