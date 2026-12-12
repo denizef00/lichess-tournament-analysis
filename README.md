@@ -67,11 +67,11 @@ python src/validate.py   # data-quality expectations: PASS / WARN / STOP per che
 python src/test_stops.py # breaks a temporary copy once per check and confirms each one fires
 ```
 
-`clean.py` is idempotent and atomic: it rebuilds the cleaned tables in one transaction, prints flag counts and the number of mapping rows loaded, and exits non-zero on failure. `validate.py` runs 12 checks (6 STOP, 6 WARN) and prints one PASS, WARN or STOP line per check; it exits non-zero if any STOP check fails. `test_stops.py` works on a temporary copy of the database and never touches the real one: it breaks each of the 6 STOP checks once (each exits 1 with STOP) and each of 3 WARN checks once (each exits 0 with WARN). To write a deliberately broken row it switches off SQLite CHECK constraints on the copy only, because the schema would otherwise reject the row before `validate.py` could see it. The profiling notebook is `notebooks/m3_profile.ipynb` (run it after `load.py`; it opens the database read-only).
+`clean.py` is idempotent and atomic: it rebuilds the cleaned tables in one transaction, prints flag counts and the number of mapping rows loaded, and exits non-zero on failure. `validate.py` runs 18 checks (11 STOP, 7 WARN) since M6: 6 on the cleaned layer, 5 on the serving layer.and prints one PASS, WARN or STOP line per check; it exits non-zero if any STOP check fails. `test_stops.py` works on a temporary copy of the database and never touches the real one: it breaks each of the 6 STOP checks once (each exits 1 with STOP) and each of 3 WARN checks once (each exits 0 with WARN). To write a deliberately broken row it switches off SQLite CHECK constraints on the copy only, because the schema would otherwise reject the row before `validate.py` could see it. The profiling notebook is `notebooks/m3_profile.ipynb` (run it after `load.py`; it opens the database read-only).The serving checks are broken on purpose with PIPELINE_DRILL_SERVING (see docs/pipeline.md).
 
 ## Pipeline
 
-    python src/run_pipeline.py                # fetch, load, clean, validate
+    python src/run_pipeline.py                #fetch, load, clean, build serving layer, validate
     python src/run_pipeline.py --skip-ingest  # rebuild from landed raw data
     python src/monitor.py                     # is it healthy?
 
@@ -79,9 +79,39 @@ python src/test_stops.py # breaks a temporary copy once per check and confirms e
 
 **When something fails:** the runner stops at the first failing step, exits with that step's code (124 = timeout, 75 = another run in progress) and records every step in `data/pipeline_log.db`. `monitor.py` runs separately and raises an ALARM for a stalled pipeline, missed runs, missing tournaments or stale data. Design, evidence and known weak points: [docs/pipeline.md](docs/pipeline.md).
 
-Status: M5 — pipeline running on a schedule since 2026-11-23.
+Pipeline running on a schedule since 2026-11-23.
 
 **Rebuilding.** `data/raw/` in the repository is a bounded sample; the raw files the pipeline landed so far are submitted as a zip. To rebuild everything from a fresh clone, unzip them into `data/raw/` and run `python src/run_pipeline.py --skip-ingest`; with the sample alone the build works but is small. The numbers in the Data Model, Data Quality and Exploration sections describe the sample as of M3 and M4; the database built by the pipeline has grown (see `docs/pipeline.md`).
+
+
+## Serving layer (M6)
+
+The pipeline builds three serving tables from the cleaned core, in one transaction, after `clean` and before `validate`. They apply the quality filter, the rating band, the local clock (Europe/Istanbul) and the coverage rules once, so questions are answered in milliseconds.
+
+| Table | One row is... |
+| :--- | :--- |
+| `serving_game` | one cleaned game, with its local date and hour, rating band, Elo expectation and an `is_analysis_game` flag (excluded games stay, with a reason) |
+| `serving_opening_band` | one opening in one rating band, over analysis games only, stored as additive parts (counts and sums) |
+| `serving_day` | one local calendar day between the first and the last game, including days with no games, with an `is_valid_day` flag |
+
+```text
+game_resolved ───┐
+tournament_named ┴──► serving_game ──┬──► serving_opening_band ◄── opening (eco, name)
+                     1 row / game    │     1 row / opening / rating band
+                                     └──► serving_day
+                                           1 row / local calendar day
+```
+
+Design, evidence, plans, index costs and the failure drill of every STOP check: [docs/design.md](docs/design.md).
+
+```bash
+python src/run_pipeline.py --skip-ingest   # rebuilds core and serving layer, then validates
+python src/measure.py                      # sizes, plans and times quoted in docs/design.md
+```
+
+Status: M6 — serving layer built by the pipeline since 2026-12-12; design justified in docs/design.md.
+
+**Known data gap.** The ingest PC had no internet connection from 4 December (last good ingest 17:34 UTC) until 11 December (resumed 06:33 UTC). There is no successful ingest on 5-8 and 10 December, and the gap was not backfilled. Scheduled collection also only started on 23 November, so 10 October - 22 November is empty. `serving_day` keeps these days with `is_valid_day = 0` instead of dropping them, and `validate.py` warns when yesterday is not a valid day. Details and the gap table: [docs/design.md](docs/design.md), section 4.
 
 ## Repository structure
 
@@ -113,6 +143,10 @@ Status: M5 — pipeline running on a schedule since 2026-11-23.
 │   ├── clean_schema.sql  M3 cleaned layer and mapping tables
 │   └── queries/          analytical queries
 ├── src/
+    ├── build_serving.py     builds the three serving tables in one transaction (M6)
+│   ├── measure.py           read-only: every number in docs/design.md (M6)
+│   ├── measure_index_cost.py  index costs on a copy of the database (M6)
+│   ├── history_evidence.py  which tournament attributes changed between snapshots (M6)
 │   ├── clean_config.py      thresholds and constants for cleaning and validation (M3)
 │   ├── ingest.py            ingestion script (M1)
 │   ├── db.py                connect() and shared helpers
@@ -129,6 +163,7 @@ Status: M5 — pipeline running on a schedule since 2026-11-23.
 │   ├── run_log_summary.py   run log summary for docs/pipeline.md (M5)
 │   └── drill_old_file.py    drill: re-load an old file on a copy of the database (M5)
 └── docs/
+    |── design.md         serving layer design and evidence (M6)
     ├── sources.md        data source cards
     ├── cleaning_report.md  M3 cleaning and quality report
     ├── eda_report.md     M4 exploratory analysis report
@@ -318,7 +353,7 @@ First 10 rows, only openings with at least 30 games. These are raw win rates for
 
 ## Status
 
-Status: M5 — pipeline running on a schedule since 2026-11-23.
+Status: M6 — serving layer built by the pipeline since 2026-12-12; design justified in docs/design.md.
 
 ## Team
 
