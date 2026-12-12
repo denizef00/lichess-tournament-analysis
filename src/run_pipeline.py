@@ -24,6 +24,7 @@ STEPS = [
     ("ingest", REPO_ROOT / "src" / "ingest.py", 300),
     ("load", REPO_ROOT / "src" / "load.py", 300),
     ("clean", REPO_ROOT / "src" / "clean.py", 300),
+    ("build_serving", REPO_ROOT / "src" / "build_serving.py", 120),
     ("validate", REPO_ROOT / "src" / "validate.py", 120),
 ]
 
