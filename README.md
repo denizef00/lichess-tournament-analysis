@@ -67,9 +67,9 @@ python src/validate.py   # data-quality expectations: PASS / WARN / STOP per che
 python src/test_stops.py # breaks a temporary copy once per check and confirms each one fires
 ```
 
-`clean.py` is idempotent and atomic: it rebuilds the cleaned tables in one transaction, prints flag counts and the number of mapping rows loaded, and exits non-zero on failure. `validate.py` runs 18 checks (11 STOP, 7 WARN) since M6: 6 on the cleaned layer, 5 on the serving layer.and prints one PASS, WARN or STOP line per check; it exits non-zero if any STOP check fails. `test_stops.py` works on a temporary copy of the database and never touches the real one: it breaks each of the 6 STOP checks once (each exits 1 with STOP) and each of 3 WARN checks once (each exits 0 with WARN). To write a deliberately broken row it switches off SQLite CHECK constraints on the copy only, because the schema would otherwise reject the row before `validate.py` could see it. The profiling notebook is `notebooks/m3_profile.ipynb` (run it after `load.py`; it opens the database read-only).The serving checks are broken on purpose with PIPELINE_DRILL_SERVING (see docs/pipeline.md).
+`clean.py` is idempotent and atomic: it rebuilds the cleaned tables in one transaction, prints flag counts and the number of mapping rows loaded, and exits non-zero on failure. `validate.py` runs 18 checks (11 STOP, 7 WARN) since M6: the 6 STOP checks on the cleaned layer plus 5 STOP checks on the serving layer. It prints one PASS, WARN or STOP line per check; it exits non-zero if any STOP check fails. `test_stops.py` works on a temporary copy of the database and never touches the real one: it breaks each of the 6 STOP checks once (each exits 1 with STOP) and each of 3 WARN checks once (each exits 0 with WARN). To write a deliberately broken row it switches off SQLite CHECK constraints on the copy only, because the schema would otherwise reject the row before `validate.py` could see it. The profiling notebook is `notebooks/m3_profile.ipynb` (run it after `load.py`; it opens the database read-only). The serving checks are broken on purpose with PIPELINE_DRILL_SERVING (see docs/pipeline.md).
 
-## Pipeline
+## Pipeline (M5)
 
     python src/run_pipeline.py                #fetch, load, clean, build serving layer, validate
     python src/run_pipeline.py --skip-ingest  # rebuild from landed raw data
@@ -107,9 +107,11 @@ Design, evidence, plans, index costs and the failure drill of every STOP check: 
 ```bash
 python src/run_pipeline.py --skip-ingest   # rebuilds core and serving layer, then validates
 python src/measure.py                      # sizes, plans and times quoted in docs/design.md
+python src/history_evidence.py             # evidence behind the history decisions
 ```
 
-Status: M6 — serving layer built by the pipeline since 2026-12-12; design justified in docs/design.md.
+The diagnostics quoted in the design document (data gaps, empty hours, step durations) are in `scripts/`.
+
 
 **Known data gap.** The ingest PC had no internet connection from 4 December (last good ingest 17:34 UTC) until 11 December (resumed 06:33 UTC). There is no successful ingest on 5-8 and 10 December, and the gap was not backfilled. Scheduled collection also only started on 23 November, so 10 October - 22 November is empty. `serving_day` keeps these days with `is_valid_day = 0` instead of dropping them, and `validate.py` warns when yesterday is not a valid day. Details and the gap table: [docs/design.md](docs/design.md), section 4.
 
@@ -142,8 +144,12 @@ Status: M6 — serving layer built by the pipeline since 2026-12-12; design just
 │   ├── schema.sql        M2 tables, STRICT, safe to run more than once
 │   ├── clean_schema.sql  M3 cleaned layer and mapping tables
 │   └── queries/          analytical queries
+├── scripts/                 read-only diagnostics quoted in docs/design.md (M6)
+│   ├── check_coverage.py    days and hours with games (data-gap table)
+│   ├── check_hours.py       why local hours 7 and 19 are empty
+│   └── check_durations.py   step durations of the last 24 hours
 ├── src/
-    ├── build_serving.py     builds the three serving tables in one transaction (M6)
+│   ├── build_serving.py     builds the three serving tables in one transaction (M6)
 │   ├── measure.py           read-only: every number in docs/design.md (M6)
 │   ├── measure_index_cost.py  index costs on a copy of the database (M6)
 │   ├── history_evidence.py  which tournament attributes changed between snapshots (M6)
@@ -154,8 +160,8 @@ Status: M6 — serving layer built by the pipeline since 2026-12-12; design just
 │   ├── checks.py            six checks against a temporary copy
 │   ├── key_tests.py         key assumptions tested on the raw data
 │   ├── clean.py             cleaned layer builder (M3)
-│   ├── validate.py          data-quality expectations (M3)
-│   ├── test_stops.py        makes each check fail once on a temporary copy (M3)
+│   ├── validate.py          data-quality expectations (M3, serving checks added in M6)
+│   ├── test_stops.py        makes each cleaned-layer check fail once on a temporary copy (M3)
 │   ├── run_pipeline.py      runs all steps as processes; run log, lock, timeouts (M5)
 │   ├── monitor.py           checks from outside the pipeline (M5)
 │   ├── completeness_report.py   tournaments per finish hour (M5)
@@ -163,7 +169,7 @@ Status: M6 — serving layer built by the pipeline since 2026-12-12; design just
 │   ├── run_log_summary.py   run log summary for docs/pipeline.md (M5)
 │   └── drill_old_file.py    drill: re-load an old file on a copy of the database (M5)
 └── docs/
-    |── design.md         serving layer design and evidence (M6)
+    ├── design.md         serving layer design and evidence (M6)
     ├── sources.md        data source cards
     ├── cleaning_report.md  M3 cleaning and quality report
     ├── eda_report.md     M4 exploratory analysis report
@@ -281,7 +287,7 @@ The tests are in `src/key_tests.py`.
 
 **Unknown references.** A game whose tournament id is not in any landed tournament file, or whose `(ECO, Opening)` is not in the openings table, is written to `quarantine_game` with a reason (`unknown_tournament`, `unknown_opening`, `bad_result`, `bad_timestamp`, `missing_player`) and its headers as JSON. It is never dropped silently and never crashes the load. Quarantining keeps the record visible and lets it be loaded later, once the missing tournament or reference row has been landed.
 
-**Change over time.** We use type 1 (keep the latest version), decided by `retrieved_at`. Tournaments do change between fetches (status 10 created, 20 started, 30 finished, and `nb_players` grows), so the latest retrieved version wins. A Lichess user who renames their account will appear as a new player and split their history in two. The openings reference table can also change when Lichess updates it. M6 may revisit this.
+**Change over time.** We use type 1 (keep the latest version), decided by `retrieved_at`. Tournaments do change between fetches (status 10 created, 20 started, 30 finished, and `nb_players` grows), so the latest retrieved version wins. A Lichess user who renames their account will appear as a new player and split their history in two. The openings reference table can also change when Lichess updates it. M6 revisited this and kept type 1 for every attribute, with the evidence from the raw snapshots in `docs/design.md`, section 3.
 
 **Known issues.**
 - `white_rating_diff` / `black_rating_diff` are the rating change after the game. They are stored but must not be used as model features in the modelling milestone (M7) (leakage).
@@ -296,7 +302,7 @@ The tests are in `src/key_tests.py`.
 
 ## Data Quality
 
-The raw data is well-formed (no negative or sentinel values, no duplicate players or tournaments; 23 explicit checks found nothing), but profiling found snapshot and coverage problems. 116 tournaments were captured before they ended and never refreshed (`stale_snapshot`), so their status and `nb_players` are set to `NULL`; `nb_players` is a final count only for the 40 finished tournaments, 122 more are marked `not_final`, and 199 tournaments have no `max_rating` because they have no rating cap. Unusual ratings and large rating changes are flagged and kept, never deleted, and the 55 games whose movetext holds only the result token get `moves = NULL` (`no_moves_played`). The cleaned layer (`tournament_clean`, `game_clean`) keeps the raw value, the cleaned value and a flag for every value cleaning can change, has exactly the same rows as the raw tables (278 and 4,535), and imputes nothing. No identity or category merges were needed, so `data/mappings/*.csv` hold only their header rows. At M3 `validate.py` (10 checks) passed with 0 STOP and 1 WARN (33 finished tournaments have no games), and every check was made to fire once on a temporary copy; the M5 version has 12 checks and no permanent WARN (see `docs/pipeline.md`).
+The raw data is well-formed (no negative or sentinel values, no duplicate players or tournaments; 23 explicit checks found nothing), but profiling found snapshot and coverage problems. 116 tournaments were captured before they ended and never refreshed (`stale_snapshot`), so their status and `nb_players` are set to `NULL`; `nb_players` is a final count only for the 40 finished tournaments, 122 more are marked `not_final`, and 199 tournaments have no `max_rating` because they have no rating cap. Unusual ratings and large rating changes are flagged and kept, never deleted, and the 55 games whose movetext holds only the result token get `moves = NULL` (`no_moves_played`). The cleaned layer (`tournament_clean`, `game_clean`) keeps the raw value, the cleaned value and a flag for every value cleaning can change, has exactly the same rows as the raw tables (278 and 4,535), and imputes nothing. No identity or category merges were needed, so `data/mappings/*.csv` hold only their header rows. At M3 `validate.py` (10 checks) passed with 0 STOP and 1 WARN (33 finished tournaments have no games), and every check was made to fire once on a temporary copy; the M5 version has 12 checks and no permanent WARN (see `docs/pipeline.md`), and the M6 version has 18.
 
 Full findings, flag dictionary and limitations: `docs/cleaning_report.md`. To rebuild and check everything from a fresh clone, see "3. Clean and validate (M3)" above.
 
