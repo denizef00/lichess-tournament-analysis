@@ -1,0 +1,101 @@
+{
+  "target": "white score (1, 0.5, 0) minus Elo expected score; analysis games with at least 10 plies",
+  "unit": "one row = one Hourly Bullet arena game",
+  "prediction_time": "right after ply 10",
+  "built_from_run_id": "e695fd16",
+  "rows": {
+    "train": 414251,
+    "test": 158751
+  },
+  "tournaments": {
+    "train": 482,
+    "test": 170
+  },
+  "training_window": [
+    "2026-10-08",
+    "2026-12-11"
+  ],
+  "test_window": [
+    "2026-12-12",
+    "2026-12-16"
+  ],
+  "days": {
+    "train": 16,
+    "test": 5
+  },
+  "features": [
+    "rating_diff",
+    "avg_elo",
+    "white_berserk",
+    "black_berserk",
+    "opening_key"
+  ],
+  "model": "StandardScaler + OneHotEncoder (if openings are used) + Ridge",
+  "settings": {
+    "alpha": 1000,
+    "feature_set": "opening",
+    "min_category_rows": 50
+  },
+  "settings_chosen_by": "lowest mean MSE over 3 rolling origins of 3 days inside the training days",
+  "development_mse": {
+    "no_opening|alpha=1": 0.18825381,
+    "no_opening|alpha=10": 0.18825382,
+    "no_opening|alpha=100": 0.18825383,
+    "no_opening|alpha=1000": 0.18825406,
+    "no_opening|alpha=10000": 0.18826885,
+    "opening|alpha=1": 0.18840937,
+    "opening|alpha=10": 0.18837404,
+    "opening|alpha=100": 0.18824528,
+    "opening|alpha=1000": 0.1881774,
+    "opening|alpha=10000": 0.1882318,
+    "opening_by_band|alpha=1": 0.18859724,
+    "opening_by_band|alpha=10": 0.18853281,
+    "opening_by_band|alpha=100": 0.1883057,
+    "opening_by_band|alpha=1000": 0.1881959,
+    "opening_by_band|alpha=10000": 0.18824868,
+    "elo": 0.19848249,
+    "train_mean": 0.1983359
+  },
+  "baselines": {
+    "elo": "predicted residual 0",
+    "train_mean": 0.01216546
+  },
+  "best_baseline": "train_mean (chosen on development folds)",
+  "metrics": {
+    "metric": "MSE",
+    "model": 0.18829654,
+    "elo": 0.19884336,
+    "train_mean": 0.19870487
+  },
+  "train_metrics": {
+    "model": 0.18773175,
+    "elo": 0.1980076,
+    "train_mean": 0.1978596
+  },
+  "uncertainty": {
+    "difference": "model - train_mean",
+    "value": -0.01040833,
+    "ci95": [
+      -0.0109092,
+      -0.00991439
+    ],
+    "unit": "tournament",
+    "resamples": 10000
+  },
+  "guard": {
+    "rule": "numeric input outside training range -> train_mean",
+    "test_rows_fell_back": 3
+  },
+  "ceiling": {
+    "r": {
+      "rating_diff": -0.14227065,
+      "avg_elo": 0.00520091,
+      "white_berserk": -0.14722458,
+      "black_berserk": 0.14433504,
+      "opening_training_mean": 0.0674127
+    },
+    "strongest_feature": "white_berserk",
+    "best_mse_ratio_with_it_alone": 0.97832492
+  },
+  "known_limits": "Hourly Bullet arenas only; collection has gaps; the same players appear in training and test; openings are matched by move order, not transpositions."
+}

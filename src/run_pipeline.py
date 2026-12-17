@@ -25,7 +25,9 @@ STEPS = [
     ("load", REPO_ROOT / "src" / "load.py", 300),
     ("clean", REPO_ROOT / "src" / "clean.py", 300),
     ("build_serving", REPO_ROOT / "src" / "build_serving.py", 120),
+    ("build_training", REPO_ROOT / "src" / "build_training.py", 120),
     ("validate", REPO_ROOT / "src" / "validate.py", 120),
+    ("train_model", REPO_ROOT / "src" / "train_model.py", 300)
 ]
 
 
@@ -150,14 +152,19 @@ def main() -> int:
             if step_name == "ingest" and args.skip_ingest:
                 print(f"[{run_id}] {step_name}: SKIPPED (--skip-ingest)")
                 continue
-
+            
+            if step_name == "train_model" and not args.skip_ingest:
+                print(f"[{run_id}] {step_name}: SKIPPED (scheduled run)")
+                continue
+            
             if DRILL_TIMEOUT.startswith(step_name + "="):  # drill hook, off by default
                 timeout_sec = int(DRILL_TIMEOUT.split("=", 1)[1])
 
             cmd = [sys.executable, str(script_path)]
             if PASS_RUN_TIME:
                 cmd.extend(["--run-time", args.run_time])
-
+            if step_name == "train_model":
+                cmd.extend(["--run-id", run_id])
             started_at = datetime.now(timezone.utc)
             print(f"[{run_id}] starting {step_name}: {' '.join(cmd)}")
 

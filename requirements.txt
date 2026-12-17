@@ -5,3 +5,5 @@ numpy
 jupyter
 scipy
 matplotlib
+scikit-learn
+joblib
